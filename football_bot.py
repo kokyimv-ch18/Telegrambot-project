@@ -290,20 +290,11 @@ async def reupload_media(bot, chat_id, media, media_type, caption, original_name
 
 async def send_media_to_channel(bot, chat_id, media, media_type, caption, original_name):
     caption = add_channel_footer(caption)
-    size = getattr(media, "file_size", None)
-    if media_type == "photo" or (size is not None and size > MAX_REUPLOAD_BYTES):
-        return await run_with_retry(_no_duplicate_retry(
-            lambda: send_by_file_id(bot, chat_id, media, media_type, caption, original_name),
-            bot, chat_id, media))
-    try:
-        return await run_with_retry(_no_duplicate_retry(
-            lambda: reupload_media(bot, chat_id, media, media_type, caption, original_name),
-            bot, chat_id, media))
-    except Exception as e:
-        print(f"[football-bot] re-upload failed ({e}); sending by file_id", flush=True)
-        return await run_with_retry(_no_duplicate_retry(
-            lambda: send_by_file_id(bot, chat_id, media, media_type, caption, original_name),
-            bot, chat_id, media))
+    # Forwarded posts often have no usable file_size and Bot API getFile()
+    # fails for large files.  Send by the bot-scoped file_id instead.
+    return await run_with_retry(_no_duplicate_retry(
+        lambda: send_by_file_id(bot, chat_id, media, media_type, caption, original_name),
+        bot, chat_id, media))
 
 
 async def post_to_all_channels(bot, media, media_type, caption, original_name):
