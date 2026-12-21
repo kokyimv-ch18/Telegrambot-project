@@ -143,16 +143,21 @@ async def create_telegraph_page(title, content):
         return None
 
 # ---------- Telegram Config ----------
-TOKEN = os.environ.get("TELEGRAM_TOKEN")
+TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
 BOT_USERNAME = os.environ.get("BOT_USERNAME", "").strip()
 if BOT_USERNAME.startswith("@"):
     BOT_USERNAME = BOT_USERNAME[1:]
 
-if not TOKEN or not BOT_USERNAME:
-    logger.error("TELEGRAM_TOKEN and BOT_USERNAME required")
-    sys.exit(1)
-
-logger.info(f"🔧 Using Bot Username: @{BOT_USERNAME}")
+# This service is dedicated to @GussesFootballprowzn_bot.  WZN polling is
+# optional: when TELEGRAM_TOKEN is absent we keep only the football bot.
+WZN_DISABLED = not TOKEN or not BOT_USERNAME
+if WZN_DISABLED:
+    logger.warning("TELEGRAM_TOKEN/BOT_USERNAME not set - WZN disabled (football bot only)")
+    # Build the (never started) WZN application with the single configured bot
+    # token so handler registration stays valid.
+    TOKEN = os.environ.get("BOT_TOKEN_2", "").strip()
+else:
+    logger.info(f"🔧 Using Bot Username: @{BOT_USERNAME}")
 
 ADMIN_IDS = [int(x.strip()) for x in os.environ.get("ADMIN_ID", "").split(",") if x.strip()]
 logger.info(f"👑 Admin IDs: {ADMIN_IDS}")
@@ -1159,7 +1164,9 @@ def home():
 @app.route('/status', methods=['GET'])
 def status():
     """Health endpoint for UptimeRobot and the in-process self-watchdog."""
-    if USE_POLLING:
+    if WZN_DISABLED:
+        wzn_ok = True
+    elif USE_POLLING:
         updater = getattr(telegram_app, "updater", None)
         wzn_ok = bool(_wzn_polling_ok and updater and updater.running)
     else:
@@ -1323,6 +1330,10 @@ def _self_watchdog():
 async def _run_wzn_polling():
     """WZN polling with automatic restart on failure."""
     global _wzn_polling_ok
+    if WZN_DISABLED:
+        logger.info("WZN polling disabled - football bot only")
+        while True:
+            await asyncio.sleep(3600)
     backoff = 5
     while True:
         app_ref = telegram_app
@@ -1361,6 +1372,13 @@ async def _run_wzn_polling():
 if __name__ == "__main__":
     if link_forwarder:
         link_forwarder.start_link_forwarder()
+    if WZN_DISABLED:
+        # Keep Flask + watchdog alive for the football bot only.
+        threading.Thread(target=start_flask, daemon=True).start()
+        threading.Thread(target=_self_watchdog, daemon=True).start()
+        logger.info("🚀 Football-bot-only mode started (polling watchdog enabled)")
+        while True:
+            time.sleep(60)
     if USE_POLLING:
         # ---------- Polling mode (Render free tier / local) ----------
         threading.Thread(target=start_flask, daemon=True).start()
