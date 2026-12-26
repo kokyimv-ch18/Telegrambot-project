@@ -26,6 +26,7 @@ def _ack_waiter(ok=True, detail=""):
     box["ok"] = ok
     box["detail"] = detail
     fut = box.get("fut")
+    print(f"[fwd-ack] ok={ok} detail={str(detail)[:80]} has_fut={fut is not None}", flush=True)
     if fut is not None and not fut.done():
         if ok:
             fut.set_result(detail or True)
@@ -361,6 +362,48 @@ async def cmd_fwdlog(client, args: str):
         lines.append(
             f"- {r.get('started_at','?')} | {r.get('mode','?')} | ok={r.get('sent_posts',0)} skip={r.get('skipped',0)} err={r.get('errors',0)} | {str(r.get('note',''))[:120]}"
         )
+    return "\n".join(lines)
+
+
+async def cmd_fwdfix(client, args: str):
+    # Re-resolve stored sources and normalize channel IDs to -100 form.
+    _get_db()
+    if _sources is None:
+        return "MongoDB မချိတ်ထားပါ။"
+    items = _list_sources()
+    if not items:
+        return "Source မရှိသေးပါ။"
+    fixed = []
+    failed = []
+    for s in items:
+        ref = s.get("username") or s.get("chat_id") or s.get("key")
+        try:
+            ent = await _resolve_entity(client, str(ref))
+        except Exception as e:
+            failed.append(f"{_source_label(s)}: {e}")
+            continue
+        raw_id = int(getattr(ent, "id", 0))
+        username = getattr(ent, "username", None)
+        title = getattr(ent, "title", None) or username or str(raw_id)
+        is_channel = getattr(ent, "broadcast", None) is not None or getattr(ent, "megagroup", None) is not None
+        real_id = int(f"-100{raw_id}") if is_channel and raw_id > 0 else raw_id
+        _sources.update_one(
+            {"_id": s["_id"]},
+            {"$set": {
+                "chat_id": real_id,
+                "username": username,
+                "title": title,
+                "key": (username.lower() if username else str(real_id)),
+            }},
+        )
+        fixed.append(f"{title} -> {real_id}")
+    lines = ["🔧 Fix result:"]
+    for x in fixed[:20]:
+        lines.append("✅ " + x)
+    for x in failed[:10]:
+        lines.append("❌ " + str(x)[:200])
+    if not fixed and not failed:
+        lines.append("Nothing to do")
     return "\n".join(lines)
 
 
