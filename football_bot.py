@@ -43,10 +43,26 @@ from link_forwarder import (
     _localize_text,
     _make_movie_title,
     add_channel_footer,
-    notify_post_done,
+    notify_post_done as _lf_notify_post_done,
     parse_link,
     remove_links_from_text,
 )
+
+_ack_callbacks = [_lf_notify_post_done]
+
+
+def register_post_ack_callback(cb):
+    if cb not in _ack_callbacks:
+        _ack_callbacks.append(cb)
+
+
+def notify_post_done(ok=True, detail=""):
+    for cb in list(_ack_callbacks):
+        try:
+            cb(ok, detail)
+        except Exception:
+            pass
+
 
 BOT_TOKEN_2 = os.getenv("BOT_TOKEN_2", "").strip()
 ADMIN_IDS = [int(x.strip()) for x in os.getenv("ADMIN_ID", "").split(",") if x.strip()]
@@ -538,6 +554,42 @@ async def _publish_album(context, buf):
     await buf["message"].reply_text(f"✅ Post {len(items)} ခု အုပ်စုလိုက် တင်ပြီးပါပြီ!\n🔗 Deeplink: {link}")
 
 
+FWD_COMMANDS = [
+    "fwdsrc", "fwdinit", "fwdadd", "fwddel", "fwdon", "fwdoff", "fwdaudit",
+    "fwdnow", "fwdauto", "fwdset", "fwdsettime", "fwdtarget", "fwdlog",
+    "fwdqr", "fwdlogin", "fwdcode", "fwdpass",
+]
+
+
+async def fwd_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_user or not is_admin(update.effective_user.id):
+        return
+    if not update.effective_chat or update.effective_chat.type != "private":
+        return
+    cmd = (update.message.text or "").strip().split()[0].lstrip("/").split("@")[0].lower()
+    args = (update.message.text or "").strip().split(None, 1)
+    args = args[1] if len(args) > 1 else ""
+    try:
+        import daily_forwarder as _df
+    except Exception as e:
+        await update.message.reply_text(f"daily_forwarder load failed: {e}")
+        return
+    if cmd == "fwdnow":
+        await update.message.reply_text("⏳ Forward run စနေပါပြီ... (post အရေအတွက်များရင် စောင့်ပေးပါ။)")
+    try:
+        loop = asyncio.get_running_loop()
+        reply = await loop.run_in_executor(None, lambda: _df.run_command(cmd, args))
+    except Exception as e:
+        reply = f"❌ {type(e).__name__}: {e}"
+    # send in chunks
+    for i in range(0, max(1, len(reply)), 3800):
+        chunk = reply[i:i + 3800]
+        try:
+            await update.message.reply_text(chunk)
+        except Exception:
+            pass
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     args = context.args
     if args and files_col is not None:
@@ -607,6 +659,7 @@ def _build_app():
            .request(HTTPXRequest(
                connect_timeout=30, read_timeout=120, write_timeout=120, pool_timeout=30))
            .build())
+    app.add_handler(CommandHandler(FWD_COMMANDS, fwd_command))
     app.add_handler(CommandHandler("start", start))
     app.add_handler(MessageHandler(
         filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND

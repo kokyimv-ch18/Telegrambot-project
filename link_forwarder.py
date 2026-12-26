@@ -566,6 +566,13 @@ class _Forwarder:
         print(f"[link-forwarder] DONE {title}: {sent} messages ok={ok}", flush=True)
 
 
+def get_client_and_loop():
+    """Return (telethon client, running asyncio loop) for daily forwarder commands."""
+    if _loop is None or _forwarder is None:
+        return None, None
+    return _forwarder.client, _loop
+
+
 def submit_link(text):
     """Thread-safe entry point called from the python-telegram-bot thread."""
     if not _loop or not _forwarder:
@@ -610,6 +617,12 @@ async def _listen():
     _forwarder = _Forwarder(client, bots, [])
     print(f"[link-forwarder] user {me.id} -> {len(bots)} bot(s)", flush=True)
     print("[link-forwarder] ready for links from football bot ...", flush=True)
+    try:
+        import daily_forwarder as _df
+        _df.start_scheduler(client)
+        print("[daily-forwarder] scheduler started", flush=True)
+    except Exception as exc:
+        print(f"[daily-forwarder] scheduler start failed: {type(exc).__name__}: {exc}", flush=True)
 
     while True:
         await asyncio.sleep(60)
