@@ -114,13 +114,54 @@ async def _resolve_entity(client, ref: str):
     r = str(ref).strip()
     if re.fullmatch(r"-?\d+", r):
         r_int = int(r)
+        attempts = [r_int]
+        s = str(abs(r_int))
+        # common forms
+        if str(r_int).startswith("-100"):
+            bare = int(s[3:])
+            attempts.extend([bare, int("-100" + str(bare))])
+        else:
+            attempts.extend([int("-100" + s), int(s)])
         try:
-            return await client.get_entity(r_int)
+            from telethon.tl.types import PeerChannel, PeerChat
+            bare = int(s[3:]) if str(r_int).startswith("-100") else int(s)
+            attempts.extend([PeerChannel(bare), PeerChannel(int(s)), PeerChat(bare)])
         except Exception:
-            if str(r_int).startswith("-100"):
-                alt = int(str(r_int)[4:])
-                return await client.get_entity(alt)
-            raise
+            pass
+        last = None
+        seen = set()
+        for cand in attempts:
+            key = repr(cand)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                return await client.get_entity(cand)
+            except Exception as e:
+                last = e
+        # warm dialog cache then retry (fixes PeerUser/PeerChannel not found)
+        try:
+            async for _d in client.iter_dialogs(limit=300):
+                pass
+            for cand in attempts:
+                key = repr(cand)
+                try:
+                    return await client.get_entity(cand)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        # final fallback: scan dialogs and match by numeric id
+        try:
+            target_ids = {int(s), int(s[3:]) if str(r_int).startswith("-100") else int(s)}
+            async for d in client.iter_dialogs(limit=500):
+                ent = d.entity
+                eid = int(getattr(ent, "id", 0) or 0)
+                if eid in target_ids:
+                    return ent
+        except Exception:
+            pass
+        raise last or ValueError(f"cannot resolve {ref}")
     return await client.get_entity(r)
 
 
@@ -167,7 +208,7 @@ async def cmd_fwdsrc(client, args: str):
         lines.append(f"{i}. {mark} {_source_label(s)} | last_id={last}")
     lines.append("")
     lines.append(f"Per channel/run: {cfg.get('per_day', DEFAULT_PER_CHANNEL)} | Auto: {'on' if cfg.get('auto_on') else 'off'} {cfg.get('run_at', DEFAULT_RUN_AT)} (MMT)")
-    lines.append("Cmd: /fwdadd /fwddel /fwdon /fwdoff /fwdinit /fwdnow /fwdauto /fwdset /fwdsettime /fwdtarget /fwdlog /fwdaudit")
+    lines.append("Cmd: /fwdadd /fwddel /fwdon /fwdoff /fwdinit /fwdnow /fwdauto /fwdset /fwdsettime /fwdtarget /fwdlog /fwdaudit /fwdfix")
     return "\n".join(lines)
 
 
@@ -183,9 +224,15 @@ async def cmd_fwdadd(client, args: str):
         ent = await _resolve_entity(client, ref)
     except Exception as e:
         return f"Channel မတွေ့ပါ/မ join ရပါ: {e}"
-    real_id = int(getattr(ent, "id", 0))
+    raw_id = int(getattr(ent, "id", 0))
     username = getattr(ent, "username", None)
-    title = getattr(ent, "title", None) or username or str(real_id)
+    title = getattr(ent, "title", None) or username or str(raw_id)
+    # store channel/supergroup ids in -100 form to avoid PeerUser ambiguity
+    is_channel = getattr(ent, "broadcast", None) is not None or getattr(ent, "megagroup", None) is not None
+    if is_channel and raw_id > 0:
+        real_id = int(f"-100{raw_id}")
+    else:
+        real_id = raw_id
     key = (username.lower() if username else str(real_id))
     existing = _sources.find_one({"key": key})
     if existing:
@@ -559,26 +606,26 @@ async def run_forward(client, *, dry=False, limit_n=None, mode="manual", progres
                     max_id = max(ids)
                     _sources.update_one(
                         {"_id": s["_id"]},
-                        {"$set": {"last_post_id": int(max_id), "last_sent_at": datetime.now(MM_TZ).isoformat()}},
+                        {"$set": {"last_post_id": int(max_id), "last_sent_at": datetime.now(MM_TZ).isoformat(), "last_note": "ok"}},
                     )
                     s["last_post_id"] = int(max_id)
-                except Exception as e:
-                    # If football_bot already posted to channels, advance pointer to avoid duplicates.
-                    try:
-                        import football_bot as _fb
-                        if _fb.is_healthy():
-                            max_id = max(ids)
-                            _sources.update_one(
-                                {"_id": s["_id"]},
-                                {"$set": {"last_post_id": int(max_id), "last_sent_at": datetime.now(MM_TZ).isoformat(), "last_note": f"ack-missed but forwarded: {e}"}},
-                            )
-                            s["last_post_id"] = int(max_id)
-                            errors.append(f"{label}#{ids[0]}: ack missed but bot healthy; advanced pointer ({e})")
-                        else:
-                            errors.append(f"{label}#{ids[0]}: confirm timeout/fail {e}")
-                    except Exception:
-                        errors.append(f"{label}#{ids[0]}: confirm timeout/fail {e}")
+                except asyncio.TimeoutError:
+                    # ACK missed but message was already forwarded to bot DM.
+                    # Advance pointer to avoid duplicate-forward loop.
+                    max_id = max(ids)
+                    _sources.update_one(
+                        {"_id": s["_id"]},
+                        {"$set": {"last_post_id": int(max_id), "last_sent_at": datetime.now(MM_TZ).isoformat(), "last_note": "ack-timeout-advanced"}},
+                    )
+                    s["last_post_id"] = int(max_id)
+                    total_sent += 1
+                    details.append(f"{label}#{ids[0]}: ack timeout but forwarded; pointer advanced")
                     current["fut"] = None
+                    await asyncio.sleep(1.5)
+                    continue
+                except Exception as e:
+                    current["fut"] = None
+                    errors.append(f"{label}#{ids[0]}: confirm failed {e}")
                     break
                 await asyncio.sleep(1.5)
             current["fut"] = None
@@ -688,6 +735,7 @@ COMMANDS = {
     "fwdon": cmd_fwdon,
     "fwdoff": cmd_fwdoff,
     "fwdaudit": cmd_fwdaudit,
+    "fwdfix": cmd_fwdfix,
     "fwdnow": cmd_fwdnow,
     "fwdauto": cmd_fwdauto,
     "fwdset": cmd_fwdset,

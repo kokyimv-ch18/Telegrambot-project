@@ -561,7 +561,7 @@ async def _publish_album(context, buf):
 
 
 FWD_COMMANDS = [
-    "fwdsrc", "fwdinit", "fwdadd", "fwddel", "fwdon", "fwdoff", "fwdaudit",
+    "fwdsrc", "fwdinit", "fwdadd", "fwddel", "fwdon", "fwdoff", "fwdaudit", "fwdfix",
     "fwdnow", "fwdauto", "fwdset", "fwdsettime", "fwdtarget", "fwdlog",
     "fwdqr", "fwdlogin", "fwdcode", "fwdpass",
 ]
