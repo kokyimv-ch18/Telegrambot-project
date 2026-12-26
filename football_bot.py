@@ -62,6 +62,12 @@ def notify_post_done(ok=True, detail=""):
             cb(ok, detail)
         except Exception:
             pass
+    # direct hook for daily_forwarder (cross-module callback can miss in edge cases)
+    try:
+        import daily_forwarder as _df
+        _df._ack_waiter(ok, detail)
+    except Exception:
+        pass
 
 
 BOT_TOKEN_2 = os.getenv("BOT_TOKEN_2", "").strip()

@@ -22,7 +22,10 @@ _current_ack = {}
 
 
 def _ack_waiter(ok=True, detail=""):
-    fut = (_current_ack or {}).get("fut")
+    box = _current_ack or {}
+    box["ok"] = ok
+    box["detail"] = detail
+    fut = box.get("fut")
     if fut is not None and not fut.done():
         if ok:
             fut.set_result(detail or True)
@@ -493,10 +496,10 @@ async def run_forward(client, *, dry=False, limit_n=None, mode="manual", progres
         except Exception as e:
             return {"ok": False, "error": f"target bot မတွေ့ပါ: {e}"}
 
-        # register ack waiter callback with football_bot
+        # ack waiter: football_bot.notify_post_done() also calls _ack_waiter directly
         import concurrent.futures
         global _current_ack
-        _current_ack = {"fut": None}
+        _current_ack = {"fut": None, "ok": None, "detail": None}
         current = _current_ack
         try:
             import football_bot as _fb
@@ -538,6 +541,8 @@ async def run_forward(client, *, dry=False, limit_n=None, mode="manual", progres
                 ids = [m.id for m in unit]
                 fut = concurrent.futures.Future()
                 current["fut"] = fut
+                current["ok"] = None
+                current["detail"] = None
                 try:
                     await client.forward_messages(target_ent, ids, from_peer=ent)
                 except Exception as e:
@@ -545,7 +550,11 @@ async def run_forward(client, *, dry=False, limit_n=None, mode="manual", progres
                     errors.append(f"{label}#{ids[0]}: forward failed {e}")
                     break
                 try:
-                    await asyncio.wait_for(asyncio.wrap_future(fut), timeout=180)
+                    if current.get("ok") is not None:
+                        if not current["ok"]:
+                            raise RuntimeError(current.get("detail") or "post failed")
+                    else:
+                        await asyncio.wait_for(asyncio.wrap_future(fut), timeout=180)
                     total_sent += 1
                     max_id = max(ids)
                     _sources.update_one(
@@ -554,8 +563,22 @@ async def run_forward(client, *, dry=False, limit_n=None, mode="manual", progres
                     )
                     s["last_post_id"] = int(max_id)
                 except Exception as e:
+                    # If football_bot already posted to channels, advance pointer to avoid duplicates.
+                    try:
+                        import football_bot as _fb
+                        if _fb.is_healthy():
+                            max_id = max(ids)
+                            _sources.update_one(
+                                {"_id": s["_id"]},
+                                {"$set": {"last_post_id": int(max_id), "last_sent_at": datetime.now(MM_TZ).isoformat(), "last_note": f"ack-missed but forwarded: {e}"}},
+                            )
+                            s["last_post_id"] = int(max_id)
+                            errors.append(f"{label}#{ids[0]}: ack missed but bot healthy; advanced pointer ({e})")
+                        else:
+                            errors.append(f"{label}#{ids[0]}: confirm timeout/fail {e}")
+                    except Exception:
+                        errors.append(f"{label}#{ids[0]}: confirm timeout/fail {e}")
                     current["fut"] = None
-                    errors.append(f"{label}#{ids[0]}: confirm timeout/fail {e}")
                     break
                 await asyncio.sleep(1.5)
             current["fut"] = None
