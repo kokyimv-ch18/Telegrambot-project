@@ -586,6 +586,12 @@ async def run_forward(client, *, dry=False, limit_n=None, mode="manual", progres
         except Exception as e:
             return {"ok": False, "error": f"target bot မတွေ့ပါ: {e}"}
 
+        # ad / single-photo filter shared with link_forwarder
+        try:
+            from link_forwarder import should_skip_unit
+        except Exception:
+            should_skip_unit = None
+
         # ack waiter: football_bot.notify_post_done() also calls _ack_waiter directly
         import concurrent.futures
         global _current_ack
@@ -626,9 +632,29 @@ async def run_forward(client, *, dry=False, limit_n=None, mode="manual", progres
                 except Exception:
                     pass
             if dry:
+                if should_skip_unit:
+                    dry_skipped = sum(1 for u in posts if should_skip_unit(u))
+                    total_skipped += dry_skipped
+                    if dry_skipped:
+                        details.append(f"{label}: ad/ပုံတစ်ပုံတည်း {dry_skipped} ခု ကျော်မယ်")
                 continue
+            src_skipped = 0
             for unit in posts:
                 ids = [m.id for m in unit]
+                if should_skip_unit and should_skip_unit(unit):
+                    # Skip ads and single-photo posts, but move the cursor past
+                    # them so the same posts are not re-read on the next run.
+                    src_skipped += 1
+                    total_skipped += 1
+                    max_id = max(ids)
+                    _sources.update_one(
+                        {"_id": s["_id"]},
+                        {"$set": {"last_post_id": int(max_id),
+                                  "last_sent_at": datetime.now(MM_TZ).isoformat(),
+                                  "last_note": "skipped-ad-or-photo"}},
+                    )
+                    s["last_post_id"] = int(max_id)
+                    continue
                 fut = concurrent.futures.Future()
                 current["fut"] = fut
                 current["ok"] = None
@@ -672,6 +698,8 @@ async def run_forward(client, *, dry=False, limit_n=None, mode="manual", progres
                     break
                 await asyncio.sleep(1.5)
             current["fut"] = None
+            if src_skipped:
+                details.append(f"{label}: ad/ပုံတစ်ပုံတည်း {src_skipped} ခု ကျော်လိုက်တယ်")
 
         note = "; ".join(details[:6])
         if errors:

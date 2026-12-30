@@ -43,6 +43,7 @@ from link_forwarder import (
     _localize_text,
     _make_movie_title,
     add_channel_footer,
+    is_ad_text,
     notify_post_done as _lf_notify_post_done,
     parse_link,
     remove_links_from_text,
@@ -627,6 +628,12 @@ async def handle_forwarded(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     msg = update.message
     raw = (msg.caption or "").strip()
+    # Last line of defence: ad posts that slipped in from a source must never
+    # reach the channels.  Still notify the forwarder so it does not wait 180s.
+    if is_ad_text(raw or (msg.text or "")):
+        print(f"[football-bot] skipped ad post: {raw[:100]}", flush=True)
+        notify_post_done(True, "skipped ad")
+        return
     media = msg.video or msg.document or (msg.photo and msg.photo[-1])
     if media is None:
         caption = await _localize_text(raw)

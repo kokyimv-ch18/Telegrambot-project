@@ -83,6 +83,72 @@ def notify_post_done(ok=True, detail=""):
     else:
         fut.set_exception(RuntimeError(detail or "post failed"))
 
+
+# ---------- ad / single-photo filtering ----------
+# Ads posted into source channels (gambling, escort/hotel, paid member groups,
+# Telegram search-bot promos) must never reach the target channels.  Keep the
+# patterns specific to promos so normal movie captions (including their
+# membership footers) are not filtered out.
+AD_STRONG_RE = [re.compile(p, re.I) for p in (
+    r"此广告为重金商家发布",
+    r"网投|博彩|赌博|百家乐|返水|首存|彩金|爆奖|稳赚|带小白|薅羊毛|非法项目",
+    r"注册\s*[A-Za-z0-9._-]+\.com|USDT平台|人民币平台|PG电子|JDB\(",
+    r"楼凤|抓龙筋|会所|桑拿\d|技师上门|随叫随到|严选尤物|夜夜上新",
+    r"TG必备的搜索(?:工具|引擎)|神马搜索|SOSO\s*搜搜|资源搜索|私密搜索|"
+    r"本频道专属邀请链接|快速打开机器人开始搜索|快速发现频道|发现有趣群组|"
+    r"Find cool stuff all in one bot",
+    r"会员群|原价\s*\d+\s*现在|现在活动价格只需|点击加入观看稀缺资源|"
+    r"群主已验证稀缺资源|群主现在生活困难|义父们加入|加个会员吧",
+    r"点击下方观看|点我观看资源|点击加入观看|加群|进群看",
+    r"成人社区|热门视频免费看|亚洲最大成人社区|带水印广告视频",
+)]
+
+AD_WEAK_RE = [re.compile(p, re.I) for p in (
+    r"t\.me/\+",
+    r"微\s*[A-Za-z0-9]|微信|客服\s*@|联系方式|电话|预约|查看详情",
+    r"https?://[A-Za-z0-9.-]+\.(?:com|net|org|xyz|top|vip)",
+    r"免费|限时|降价|活动价格|赠送|名额|跑路|极搜|同行都加价|价格太高",
+    r"广告|推广|招商|平台",
+)]
+
+
+def is_ad_text(text) -> bool:
+    """True when a post caption looks like a promotional/ad post."""
+    if not text:
+        return False
+    s = str(text)
+    if any(r.search(s) for r in AD_STRONG_RE):
+        return True
+    return sum(1 for r in AD_WEAK_RE if r.search(s)) >= 2
+
+
+def should_skip_post(msg, *, check_single_photo: bool = True) -> bool:
+    """Skip single-photo posts (albums kept) and promotional/ad captions.
+
+    Works with both Telethon Message and python-telegram-bot Message objects.
+    """
+    gid = getattr(msg, "grouped_id", None) or getattr(msg, "media_group_id", None)
+    if check_single_photo and not gid:
+        media = getattr(msg, "media", None)
+        if isinstance(media, MessageMediaPhoto) or (
+            getattr(msg, "photo", None)
+            and not (getattr(msg, "video", None) or getattr(msg, "document", None))
+        ):
+            return True
+    text = (getattr(msg, "message", None) or getattr(msg, "caption", None)
+            or getattr(msg, "text", None) or "")
+    return is_ad_text(text)
+
+
+def should_skip_unit(unit) -> bool:
+    """Skip one forward unit (album = list of messages) if any part is an ad."""
+    if not unit:
+        return True
+    for i, m in enumerate(unit):
+        if should_skip_post(m, check_single_photo=(len(unit) == 1)):
+            return True
+    return False
+
 # ---------- Original @GussesFootballprowzn_bot channel posting behaviour ----------
 # Ported from kokyi152-wzn/telegram-file-bot (main.py) so posts keep the same
 # title cleaning, translation, footer and fresh-upload style as the old bot.
@@ -535,9 +601,9 @@ class _Forwarder:
                 continue
             if not (m.media or (m.message and m.message.strip())):
                 continue
-            # Skip single-photo posts.  Album photos (grouped_id) are kept.
-            if not getattr(m, "grouped_id", None) and isinstance(m.media, MessageMediaPhoto):
-                print(f"[link-forwarder] skip single-photo post {m.id}", flush=True)
+            # Skip single-photo posts (albums kept) and ad/promo captions.
+            if should_skip_post(m):
+                print(f"[link-forwarder] skip single-photo/ad post {m.id}", flush=True)
                 continue
             gid = getattr(m, "grouped_id", None)
             if gid:
